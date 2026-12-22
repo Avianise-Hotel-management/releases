@@ -7,8 +7,15 @@
 #
 # Secrets this repo needs (Settings › Secrets and variables › Actions):
 #   SOURCE_TOKEN                        fine-grained token with read access to Avianise-hotel (Contents: Read)
-#   TAURI_SIGNING_PRIVATE_KEY           same values as in the private repo, so installed apps trust the update
+# Secrets of the "release-signing" environment ONLY (Settings › Environments › release-signing), since v1.20:
+#   TAURI_SIGNING_PRIVATE_KEY           the update key, so installed apps trust the update
 #   TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+# The four build machines never see that key: they run thousands of npm and cargo packages, and one bad package could
+# otherwise steal it and push a fake update to every hotel. They sign with a throwaway key made on the spot; the
+# "sign" job, which builds nothing, then re-signs the update files with the real key and checks every signature
+# against the public key in the apps before the release is published. Delete the two TAURI_ secrets at repo level
+# once they are in the environment, and add yourself as a required reviewer there (each release then waits for a click).
+# Every action is pinned to an exact commit and the Rust version is fixed, so a changed tool can't slip into a build.
 name: Build installers
 on:
   workflow_dispatch:
@@ -30,14 +37,14 @@ jobs:
     outputs:
       id: ${{ steps.make.outputs.result }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           repository: Avianise-Hotel-management/Avianise-hotel
           ref: ${{ inputs.tag }}
           token: ${{ secrets.SOURCE_TOKEN }}
           persist-credentials: false
       - id: make
-        uses: actions/github-script@v8
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         env:
           TAG: ${{ inputs.tag }}
         with:
@@ -66,7 +73,8 @@ jobs:
     uses: ./.github/workflows/test.yml
     with:
       ref: ${{ inputs.tag }}
-    secrets: inherit
+    secrets:
+      SOURCE_TOKEN: ${{ secrets.SOURCE_TOKEN }}
 
   build:
     needs: [release, test]
@@ -74,17 +82,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: windows-latest
+          - platform: windows-2025
             args: ""
-          - platform: macos-latest
+          - platform: macos-15
             args: "--target aarch64-apple-darwin"
-          - platform: macos-latest
+          - platform: macos-15
             args: "--target x86_64-apple-darwin"
           - platform: ubuntu-22.04
             args: ""
     runs-on: ${{ matrix.platform }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           repository: Avianise-Hotel-management/Avianise-hotel
           ref: ${{ inputs.tag }}
@@ -95,21 +103,28 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libudev-dev
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 22
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
-      - uses: swatinem/rust-cache@v2
+          toolchain: "1.97.0"
+          targets: ${{ matrix.platform == 'macos-15' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: "./src-tauri -> target"
       - run: npm ci
-      - uses: tauri-apps/tauri-action@v0
+      # a throwaway update key, made here and gone when the job ends (the real one is only in the "sign" job)
+      - name: Throwaway update key
+        shell: bash
+        run: |
+          pw="$(node -e 'console.log(require("crypto").randomBytes(24).toString("hex"))')"
+          npx tauri signer generate --ci -p "$pw" -w "$RUNNER_TEMP/throwaway.key" -f > /dev/null
+          echo "::add-mask::$pw"
+          { echo "TAURI_SIGNING_PRIVATE_KEY=$(cat "$RUNNER_TEMP/throwaway.key")"; echo "TAURI_SIGNING_PRIVATE_KEY_PASSWORD=$pw"; } >> "$GITHUB_ENV"
+      - uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           owner: ${{ github.repository_owner }}
           repo: ${{ github.event.repository.name }}
@@ -118,11 +133,37 @@ jobs:
           updaterJsonPreferNsis: true
           args: ${{ matrix.args }}
 
-  publish:
+  # the real signature: no source code, no npm ci, nothing built; only this repo's own script and the pinned signer
+  sign:
     needs: [release, build]
     runs-on: ubuntu-24.04
+    environment: release-signing
+    timeout-minutes: 20
     steps:
-      - uses: actions/github-script@v8
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+      - name: The Tauri signer (exact version, no install scripts)
+        run: npm install --global --ignore-scripts @tauri-apps/cli@2.12.1
+      - name: Sign the update files with the real key
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.release.outputs.id }}
+          # the public key in src-tauri/tauri.conf.json (key 6BBA180FF0AF0380); change both together
+          UPDATER_PUBKEY: "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDZCQkExODBGRjBBRjAzODAKUldTQUE2L3dEeGk2YTZoblEzd1NWQnJYVFhoT25DQ0wybTYvN2Q4SnRnaC9tWnpqUlQ5STl2QnIK"
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: node .github/scripts/sign-updates.mjs
+
+  publish:
+    needs: [release, sign]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         with:
           script: |
             await github.rest.repos.updateRelease({ ...context.repo, release_id: Number("${{ needs.release.outputs.id }}"), draft: false, make_latest: "true" });
