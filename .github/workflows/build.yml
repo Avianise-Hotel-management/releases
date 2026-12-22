@@ -132,6 +132,26 @@ jobs:
           includeUpdaterJson: true
           updaterJsonPreferNsis: true
           args: ${{ matrix.args }}
+      # Windows: a second, "offline" installer with Microsoft's WebView2 inside (about 130 MB more), for computers that
+      # don't have WebView2 yet and slow internet; the normal installer downloads it while installing. Only for first
+      # installs: it isn't in latest.json, so automatic updates keep using the small installer. The Rust build is
+      # reused, so this only packs the installer again.
+      - name: Offline Windows installer
+        if: matrix.platform == 'windows-2025'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.release.outputs.id }}
+        run: |
+          npx tauri build --bundles nsis --config '{"bundle":{"createUpdaterArtifacts":false,"windows":{"webviewInstallMode":{"type":"offlineInstaller"}}}}'
+          exe=$(ls src-tauri/target/release/bundle/nsis/*-setup.exe | head -1)
+          name=$(basename "$exe" | sed 's/ /./g; s/-setup\.exe$/-offline-setup.exe/')
+          echo "Uploading $name ($(du -h "$exe" | cut -f1))"
+          # a re-run replaces the one already uploaded
+          old=$(gh api "repos/${{ github.repository }}/releases/$RELEASE_ID/assets" --paginate -q ".[] | select(.name == \"$name\") | .id")
+          if [ -n "$old" ]; then gh api -X DELETE "repos/${{ github.repository }}/releases/assets/$old"; fi
+          curl -fsS -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/octet-stream" \
+            --data-binary @"$exe" "https://uploads.github.com/repos/${{ github.repository }}/releases/$RELEASE_ID/assets?name=$name" > /dev/null
 
   # the real signature: no source code, no npm ci, nothing built; only this repo's own script and the pinned signer
   sign:
