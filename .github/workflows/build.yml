@@ -88,7 +88,7 @@ jobs:
           # free Mac machines are scarce, and two Mac jobs kept a release waiting for hours ("not acquired by Runner").
           # Updates: latest.json lists it for both darwin-aarch64 and darwin-x86_64, so every Mac keeps updating.
           - platform: macos-15
-            args: "--target universal-apple-darwin"
+            args: "--target universal-apple-darwin --config src-tauri/tauri.universal.conf.json"
           - platform: ubuntu-22.04
             args: ""
     runs-on: ${{ matrix.platform }}
@@ -115,6 +115,20 @@ jobs:
         with:
           workspaces: "./src-tauri -> target"
       - run: npm ci
+      # Tauri makes the universal app's main program from its Apple Silicon and Intel builds, but not the app's second
+      # program (avianise-server, the hotel's main-computer server): join its two builds the same way (lipo), after
+      # compiling and before the app is packed (beforeBundleCommand, set only for this job)
+      - name: Universal Mac app also joins avianise-server
+        if: contains(matrix.args, 'universal-apple-darwin')
+        run: |
+          cat > universal-server.sh <<'SH'
+          set -e
+          T=src-tauri/target
+          lipo -create -output "$T/universal-apple-darwin/release/avianise-server" \
+            "$T/aarch64-apple-darwin/release/avianise-server" "$T/x86_64-apple-darwin/release/avianise-server"
+          lipo -info "$T/universal-apple-darwin/release/avianise-server"
+          SH
+          echo '{"build":{"beforeBundleCommand":"sh universal-server.sh"}}' > src-tauri/tauri.universal.conf.json
       # a throwaway update key, made here and gone when the job ends (the real one is only in the "sign" job)
       - name: Throwaway update key
         shell: bash
