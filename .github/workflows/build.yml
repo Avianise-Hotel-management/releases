@@ -84,10 +84,11 @@ jobs:
         include:
           - platform: windows-2025
             args: ""
+          # one universal Mac app (Apple Silicon and Intel in one download) built on ONE Mac machine (v1.21.3): GitHub's
+          # free Mac machines are scarce, and two Mac jobs kept a release waiting for hours ("not acquired by Runner").
+          # Updates: latest.json lists it for both darwin-aarch64 and darwin-x86_64, so every Mac keeps updating.
           - platform: macos-15
-            args: "--target aarch64-apple-darwin"
-          - platform: macos-15
-            args: "--target x86_64-apple-darwin"
+            args: "--target universal-apple-darwin"
           - platform: ubuntu-22.04
             args: ""
     runs-on: ${{ matrix.platform }}
