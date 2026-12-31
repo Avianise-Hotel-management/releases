@@ -1,0 +1,40 @@
+# Checks the background service on real Windows and macOS (they can't be tested on Linux). Run by hand before promoting a pilot:
+# Actions › Background service › Run workflow, with the tag or commit.
+name: Background service
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Tag or commit in Avianise-hotel, e.g. v1.22.0"
+        required: true
+permissions:
+  contents: read
+jobs:
+  service:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      # the same repository, token and pinned versions as test.yml
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: Avianise-Hotel-management/Avianise-hotel
+          ref: ${{ inputs.ref }}
+          token: ${{ secrets.SOURCE_TOKEN }}
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: "1.97.0"
+      - run: npm ci
+      - run: npm run build
+      - run: cargo build --release --manifest-path src-tauri/Cargo.toml --bin avianise-server
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/check-service.ps1 -Exe src-tauri/target/release/avianise-server.exe
+      - if: runner.os == 'macOS'
+        run: ./scripts/check-service.sh src-tauri/target/release/avianise-server

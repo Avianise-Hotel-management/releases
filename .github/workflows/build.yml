@@ -23,6 +23,12 @@ on:
       tag:
         description: "Version tag in Avianise-hotel to build, e.g. v1.3.7"
         required: true
+      # A pilot is published as a "pre-release": it can be downloaded and installed by hand on a test PC, but installed
+      # apps only look at the latest full release, so no hotel is offered it until scripts/promote.sh (v1.21.13)
+      pilot:
+        description: "Pilot: only for computers it is installed on by hand, until it is promoted"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -199,7 +205,10 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          PILOT: ${{ inputs.pilot }}
         with:
           script: |
-            await github.rest.repos.updateRelease({ ...context.repo, release_id: Number("${{ needs.release.outputs.id }}"), draft: false, make_latest: "true" });
-            core.info("Release published: installed apps will now offer the update.");
+            const pilot = process.env.PILOT === "true";
+            await github.rest.repos.updateRelease({ ...context.repo, release_id: Number("${{ needs.release.outputs.id }}"), draft: false, prerelease: pilot, make_latest: pilot ? "false" : "true" });
+            core.info(pilot ? "Pilot published: install it by hand on the test computer. No hotel is offered it yet." : "Release published: installed apps will now offer the update.");
